@@ -11,7 +11,7 @@ written by the PostToolUse hook ken-station-record.py from the session's own sta
 (or once, by cc-ken-bootstrap.py, from its transcript). A session with no record yet is skipped:
 before its first prompt it has no station, and its first station_me shows its mail anyway.
 Records whose id is not 16 letters or digits are ignored: a wrong id is a Ken "miss", and
-10 misses in 600 s block the check for the whole machine.
+10 different missing ids in 600 s block the check for the whole machine (Ken 6.2.0).
 
 CHECK. Each station is asked every --interval seconds (default 600), staggered over the cycle by a
 hash of its id, with POST {"station":id} to Ken's /comm/waiting (Ken 6.1.0, no token, no MCP).
