@@ -966,7 +966,8 @@ Three tiers, in the preference order the instructions teach:
    message referencing the attachment is enqueued **only when the upload completes and its sha256
    matches the offer**, so the receiver never observes partial state. The receiver's poll carries the
    file descriptor; `comm_file_grant` returns a fresh single-use `download_url` as often as needed
-   (`curl -o FILE "$DOWNLOAD_URL"`). Both results also carry `how_to`, the exact command. It says
+   (`curl -o FILE "$DOWNLOAD_URL"`). In both results `link_expires_at` is when the link stops working;
+   `expires_at` is when the offer itself ends and the file is deleted. Both results also carry `how_to`, the exact command. It says
    `FILE` and never the offered name: that name is a peer's text, and in a command it could run.
 
 Enforced properties of the relay:

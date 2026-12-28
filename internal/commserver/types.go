@@ -395,15 +395,19 @@ type fileOfferIn struct {
 	TTLSeconds     int    `json:"ttl_seconds,omitempty"`
 }
 
+// Two clocks, two fields: ExpiresAt is the attachment's life (about a day), LinkExpiresAt the
+// link's (minutes). With only the first in the result, a session read it as the link's (m600w,
+// 2026-12-28).
 type fileOfferOut struct {
 	AttachmentID string `json:"attachment_id"`
 	MessageID    string `json:"message_id,omitempty" jsonschema:"path transfers: the offer message is already queued for the peer"`
 	// UploadURL is whole, host included. UploadURLPath is the same link without the host, kept
 	// because a session begun before 6.2.0 holds a description that names that field.
 	UploadURL     string `json:"upload_url,omitempty" jsonschema:"upload transfers: PUT the file here with curl -T FILE. No Authorization header: this link is the credential. One use, expires in minutes; do not share it"`
+	LinkExpiresAt string `json:"link_expires_at,omitempty" jsonschema:"when upload_url stops working, minutes from now. Not the same as expires_at"`
 	UploadURLPath string `json:"upload_url_path,omitempty" jsonschema:"the same link without the host"`
 	HowTo         string `json:"how_to,omitempty" jsonschema:"the exact command to run"`
-	ExpiresAt     string `json:"expires_at"`
+	ExpiresAt     string `json:"expires_at" jsonschema:"when the OFFER ends and the file is deleted, not the link; a link lasts until link_expires_at"`
 }
 
 type fileGrantIn struct {
@@ -416,12 +420,13 @@ type fileGrantIn struct {
 
 type fileGrantOut struct {
 	DownloadURL     string `json:"download_url" jsonschema:"GET this and save the body to a file. No Authorization header: this link is the credential. One use, expires in minutes; call again if you need another; do not share it"`
+	LinkExpiresAt   string `json:"link_expires_at" jsonschema:"when download_url stops working, minutes from now. Not the same as expires_at"`
 	DownloadURLPath string `json:"download_url_path" jsonschema:"the same link without the host"`
 	HowTo           string `json:"how_to" jsonschema:"the exact command to run"`
 	Name            string `json:"name"`
 	SizeBytes       int64  `json:"size_bytes"`
 	SHA256          string `json:"sha256" jsonschema:"verify your downloaded file against this"`
-	ExpiresAt       string `json:"expires_at"`
+	ExpiresAt       string `json:"expires_at" jsonschema:"when the OFFER ends and the file is deleted, not the link; a link lasts until link_expires_at"`
 }
 
 type directoryIn struct {

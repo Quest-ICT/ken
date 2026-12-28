@@ -15,6 +15,11 @@ same change — never "docs later".
 
 ## [Unreleased]
 
+### Added
+- `comm_file_offer` (uploads) and `comm_file_grant` return `link_expires_at`, when the link stops
+  working. Their `expires_at` is the *offer's* life, about a day, and nothing in the result said so,
+  so it read as the link's (m600w, 2026-12-28, testing 6.2.0 from Windows).
+
 ## [6.2.0] — 2026-12-28
 
 ### Changed

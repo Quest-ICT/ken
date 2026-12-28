@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -105,6 +106,27 @@ func TestConnectorSessionsExchangeAFileWithTheLinkAlone(t *testing.T) {
 	if how, _ := offer["how_to"].(string); !strings.Contains(how, upURL) {
 		t.Fatalf("how_to does not carry the link: %q", how)
 	}
+	// The link's life and the offer's are different clocks, and the result must not let one be
+	// read as the other.
+	soon := func(out map[string]any) {
+		t.Helper()
+		link, err := time.Parse(time.RFC3339, out["link_expires_at"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		whole, err := time.Parse(time.RFC3339, out["expires_at"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ttl := time.Duration(comm.DefaultLimits().GrantTTLSeconds) * time.Second
+		if left := time.Until(link); left > ttl || left < ttl-time.Minute {
+			t.Fatalf("link_expires_at is %s away, want the link lifetime %s", left, ttl)
+		}
+		if !whole.After(link) {
+			t.Fatalf("expires_at %s is not later than link_expires_at %s", whole, link)
+		}
+	}
+	soon(offer)
 	plain := func(method, url string, body io.Reader) (int, string) {
 		t.Helper()
 		req, err := http.NewRequest(method, url, body)
@@ -130,6 +152,7 @@ func TestConnectorSessionsExchangeAFileWithTheLinkAlone(t *testing.T) {
 	}
 	file, _ := msgs[0].(map[string]any)["file"].(map[string]any)
 	grant := to.call(t, "comm_file_grant", map[string]any{"attachment_id": file["attachment_id"]})
+	soon(grant)
 	downURL, _ := grant["download_url"].(string)
 	if !strings.HasPrefix(downURL, srv.URL+"/comm/files/") {
 		t.Fatalf("download_url = %q, want a whole URL on %s", downURL, srv.URL)

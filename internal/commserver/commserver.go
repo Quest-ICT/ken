@@ -941,8 +941,9 @@ func RegisterTools(s *mcp.Server, d Deps, h *Handler) {
 		if res.UploadGrant != "" {
 			out.UploadURLPath = "/comm/files/" + res.UploadGrant
 			out.UploadURL = baseURLFrom(ctx) + out.UploadURLPath
+			out.LinkExpiresAt = linkExpiry(d)
 			out.HowTo = `curl -sS -T FILE "` + out.UploadURL + `"  (FILE is your local file; no Authorization header; ` +
-				`the link works once and expires in minutes, and repeating this offer with the same idempotency_key gives a new one)`
+				`the link works once and stops working at link_expires_at; repeating this offer with the same idempotency_key gives a new one)`
 		}
 		return nil, out, nil
 	})
@@ -970,9 +971,9 @@ func RegisterTools(s *mcp.Server, d Deps, h *Handler) {
 			// FILE, never the offered name: the name is a PEER's text, and one carrying $( ) or a
 			// quote would run as part of a command this server had suggested.
 			HowTo: `curl -sS --fail -o FILE "` + url + `"  (FILE is a local name YOU choose; no Authorization header; ` +
-				`the link works once and expires in minutes) — then check FILE's sha256 against the one here`,
+				`the link works once and stops working at link_expires_at) — then check FILE's sha256 against the one here`,
 			Name: att.Name, SizeBytes: att.SizeBytes, SHA256: att.SHA256,
-			ExpiresAt: att.ExpiresAt,
+			LinkExpiresAt: linkExpiry(d), ExpiresAt: att.ExpiresAt,
 		}, nil
 	})
 
@@ -982,6 +983,14 @@ func RegisterTools(s *mcp.Server, d Deps, h *Handler) {
 	// silently won and ken_instructions returned one surface's block as if it were all of them.
 	// version.RegisterMetaTools registers the pair once, for the whole server.
 
+}
+
+// linkExpiry is when a link minted just now stops working, in the format every other timestamp
+// uses. Read off the setting rather than back from the row: the two clocks are the same machine's,
+// read milliseconds apart, and the store's own check is the one that decides.
+func linkExpiry(d Deps) string {
+	return time.Now().UTC().Add(time.Duration(d.Comm.Limits().GrantTTLSeconds) * time.Second).
+		Format("2006-01-02T15:04:05.000Z")
 }
 
 // requireFileScope gates the file tools on comm-file. The transport middleware
