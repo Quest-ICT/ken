@@ -25,5 +25,5 @@ func testHandler(t *testing.T, d Deps) http.Handler {
 	RegisterTools(s, d, h)
 	inner := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s },
 		&mcp.StreamableHTTPOptions{SessionTimeout: sessionTimeout})
-	return authMiddleware(d.Store, d.TokenLimiter, d.Metrics, d.SkipTokenTouch, inner)
+	return AuthMiddleware(d, inner)
 }

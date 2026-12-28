@@ -179,3 +179,59 @@ func (s *Store) StationHasMail(ctx context.Context, stationID string) (int, erro
 	}
 	return n, nil
 }
+
+// Unacked is one message this party was handed and has not acknowledged.
+type Unacked struct {
+	MessageID        string
+	Scope            string
+	Seq              int64
+	SenderParty      string
+	FirstDeliveredAt string
+	DeliveryCount    int
+}
+
+// UnackedFor lists what this party still owes an acknowledgement for, oldest first, and the total
+// when that is more than limit.
+//
+// THE OTHER HALF OF "PENDING", AND DELIBERATELY NOT A COUNTER OF IT. The counters above count
+// mail nobody has been handed; this lists mail that HAS been, which every poll sends again in
+// full until it is acked. Measured by cc-self on 2026-09-01: eleven polls without one ack cost
+// 184,932 bytes, and acking nine messages took the next poll from 46,466 bytes to 135. The rule
+// was understood and forgotten, because nothing repeated it at the moment it applied.
+//
+// Every scope, even on a scoped poll: a debt in a conversation the caller filtered out is still
+// re-sent on the next unfiltered one. Expired mail is excluded, because it is no longer re-sent.
+// Reading this changes nothing.
+func (s *Store) UnackedFor(ctx context.Context, ep *Endpoint, limit int) ([]Unacked, int, error) {
+	pred, args := partyPredicate(ep, "d")
+	from := `
+  FROM delivery d
+  JOIN message m ON m.id = d.message_row
+ WHERE ` + pred + `
+   AND d.state = 'delivered'
+   AND ` + pendingNotExpiredSQL
+	var total int
+	if err := s.R.QueryRowContext(ctx, `SELECT COUNT(*)`+from, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if total == 0 {
+		return nil, 0, nil
+	}
+	rows, err := s.R.QueryContext(ctx, `
+SELECT m.message_id, m.scope_id, m.scope_seq, m.sender_party, COALESCE(d.first_delivered_at,''), d.delivery_count`+
+		from+`
+ ORDER BY d.first_delivered_at, m.id LIMIT ?`, append(args, limit)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var out []Unacked
+	for rows.Next() {
+		var u Unacked
+		if err := rows.Scan(&u.MessageID, &u.Scope, &u.Seq, &u.SenderParty, &u.FirstDeliveredAt, &u.DeliveryCount); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, u)
+	}
+	return out, total, rows.Err()
+}

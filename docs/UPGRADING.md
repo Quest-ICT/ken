@@ -34,6 +34,39 @@ is what changed, this is what will bite.
 
 ## Unreleased
 
+## 6.2.0
+
+### Files between computers need nothing but the link
+
+**NO DATABASE STEP.** ken.db stays at 27, comm.db at 22.
+
+```
+sudo ken-upgrade --version 6.2.0 && sudo systemctl restart ken
+```
+
+**What changes in security terms, and it is the thing to read.** `PUT` and `GET
+/comm/files/<grant>` used to need two credentials: the one-time link and the bearer token that had
+asked for it. Now the link is enough. It works once, for one file, in one direction, for
+`comm_grant_ttl_sec` (300 s by default), and dies with the token or connector that minted it.
+Anyone who obtains an **unused** link within that time can use it. So:
+
+- **if a reverse proxy in front of Ken logs request paths**, its log now holds live links for that
+  long. Exclude `/comm/files/` from it, or lower `comm_grant_ttl_sec` (minimum 60). Ken itself does
+  not log links;
+- `comm_files_enabled` is still the switch that stops every transfer at once, with no restart.
+
+**Check after the restart.** This must print `404`; `401` means the old binary is still running:
+
+```
+curl -s -o /dev/null -w '%{http_code}\n' https://<your host>/comm/files/nosuchlink
+```
+
+**The mail check's miss count changed meaning.** `rl_waiting_miss_limit` now counts *different*
+missing stations per window, not requests. No setting needs changing.
+
+**The startup log may gain lines** starting `settings: stored value for "<key>" ignored`. Each names a
+saved setting that this and earlier versions were not using. Save it again on the Settings page to fix it.
+
 ## 6.1.0
 
 ### A mail check any session can make with `curl`

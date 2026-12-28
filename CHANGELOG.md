@@ -15,7 +15,40 @@ same change — never "docs later".
 
 ## [Unreleased]
 
+## [6.2.0] — 2026-12-28
+
+### Changed
+- **A one-time file link is all a transfer between computers needs — no token, no `Authorization`
+  header.** `PUT` and `GET /comm/files/<grant>` also required the bearer token that had made the
+  MCP call, and a claude.ai connector session never sees its token. So no connector session could
+  send or receive a file, while `comm_file_offer` answered as if it had worked; m600w hit it on
+  2026-12-28 with a 295 KB file. Vlad: *"Nothing should be needed to send the file to other session
+  already registered into Ken."* The link carries 40 random characters, is stored only as a hash,
+  works once, lasts five minutes by default (`comm_grant_ttl_sec`), and is bound to one file and one
+  direction. **What that accepts:** whoever obtains an unused link in that time can use it, for that
+  one file. Revoking the token or withdrawing the connector that minted a link kills it. An
+  `Authorization` header is ignored, so sessions that still send one keep working. docs/COMM.md §11.
+- **`comm_file_max_mb` applies to `transfer='upload'` only.** A same-computer `transfer='path'`
+  offer moves no byte through Ken, and was refused above 16 MB anyway (cc-self, 2026-12-10).
+- **Asking the mail check about the same missing station counts as one miss per window, not one per
+  request.** Every session on a workstation shares an address, so five live sessions whose stations
+  had been deleted, each checked every 300 s, would have blocked `POST /comm/waiting` for the whole
+  machine (cc-self, 2026-12-04). Enumeration needs a new id for every guess, so it is caught exactly
+  as fast. Malformed bodies and wrong methods still count every time.
+
 ### Added
+- **`comm_poll` names what you owe an acknowledgement for** — `ack_owed` (message id, sender, scope,
+  times delivered; 25 at most, oldest first), `ack_owed_total` and `ack_note`, absent when nothing
+  is owed. `kb_get` has always asked for the outcomes it is owed; `comm_poll` never asked for acks.
+  cc-self measured the cost on 2026-09-01: eleven polls without an ack took 184,932 bytes, and
+  acking nine messages cut the next poll from 46,466 bytes to 135 (t-eyrIlzW7).
+- `comm_file_offer` and `comm_file_grant` return the whole link, host included (`upload_url`,
+  `download_url`), and `how_to`, the exact `curl` command. `upload_url_path` and
+  `download_url_path` stay, for sessions whose tool descriptions name them.
+- **A stored setting Ken cannot use is logged at startup**, one line each: the key, the stored
+  value, the reason and the default in force; also a stored key this version has no editable
+  setting for. It used to be dropped without a trace, so an operator could not tell "never saved"
+  from "saved and refused" (t-ZZc5kKiI).
 - **`contrib/claude-code-waker/` — a client that wakes idle Claude Code sessions when Ken mail
   arrives.** A user service asks `POST /comm/waiting` for each live session's station. On
   `{"mail":true}` it types `pull comm` into the session's tmux pane, and only when that session is
@@ -25,6 +58,13 @@ same change — never "docs later".
   `pull comm` typed. Contributed by the session that configures that workstation's Claude Code.
   It relies on Claude Code internals that are not a published interface, and its README says
   which.
+
+### Fixed
+- **An oversize file was refused with "message body too large — send a shorter message".** The
+  refusal now names the file limit, the setting that holds it, and `transfer='path'`.
+- A database fault while redeeming a file link is answered `500` and logged. It used to answer the
+  same `404` as a bad link, with nothing in the log.
+- File downloads carry `Cache-Control: no-store`.
 
 ## [6.1.0] — 2026-11-17
 

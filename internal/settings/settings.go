@@ -8,9 +8,11 @@ package settings
 import (
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -187,7 +189,7 @@ var Fields = []Field{
 	intField("rl_waiting_burst", "Rate limiting", "Mail check: per-IP burst", "Bucket size for the mail check.",
 		func(v Values) int { return v.WaitingBurst }, func(v *Values, n int) { v.WaitingBurst = n }, 1, 1_000_000),
 	intField("rl_waiting_miss_limit", "Rate limiting", "Mail check: block after misses",
-		"Lookups naming no station (or malformed) within the window below before an address is blocked from the mail check. Blocks the mail check only, never the rest of Ken (0 = never block).",
+		"Lookups naming no station (or malformed) within the window below before an address is blocked from the mail check. Asking about the same missing station again counts once per window. Blocks the mail check only, never the rest of Ken (0 = never block).",
 		func(v Values) int { return v.WaitingMissLimit }, func(v *Values, n int) { v.WaitingMissLimit = n }, 0, 1_000_000),
 	intField("rl_waiting_miss_window_sec", "Rate limiting", "Mail check: miss window (seconds)", "The window misses are counted in.",
 		func(v Values) int { return v.WaitingMissWindowSec }, func(v *Values, n int) { v.WaitingMissWindowSec = n }, 1, 7*24*3600),
@@ -270,7 +272,7 @@ var Fields = []Field{
 		Get:  func(v Values) string { return boolStr(v.CommFilesEnabled) },
 		Set:  func(v *Values, s string) error { v.CommFilesEnabled = truthy(s); return nil }},
 	intField("comm_file_max_mb", "Inter-session comms", "Max file size (MB)",
-		"Cap on one relayed or offered file.",
+		"Cap on one file relayed through Ken (transfer='upload'). A same-computer transfer='path' offer has no size limit.",
 		func(v Values) int { return v.CommFileMaxMB }, func(v *Values, n int) { v.CommFileMaxMB = n }, 1, 1024),
 	intField("comm_file_budget_mb", "Inter-session comms", "Relay storage budget (MB)",
 		"Global cap on bytes held in the relay at once. The relay shares this server's disk with the knowledge base; filling it would fail durable writes over chat traffic.",
@@ -360,6 +362,13 @@ func (l *Live) Defaults() Values { return l.defaults }
 func (l *Live) OnChange(f func(*Snapshot)) { l.onChange = append(l.onChange, f) }
 
 // Load reads persisted overrides on top of the defaults and swaps them in.
+//
+// A stored value that cannot be used is TOLERATED AND LOGGED. Tolerated, because one bad
+// row must not stop Ken from starting; logged, because until 6.2.0 it was dropped without a
+// trace and an operator who had tuned a setting could not tell "never saved" from "saved and
+// refused". One line per row, naming the key, the stored value, the reason and the default
+// in force. Printing the value is safe because no field in this registry is a secret; a
+// field that ever is must not be logged here.
 func (l *Live) Load(ctx context.Context) error {
 	overrides, err := l.store.GetSettings(ctx)
 	if err != nil {
@@ -371,11 +380,36 @@ func (l *Live) Load(ctx context.Context) error {
 			continue
 		}
 		if raw, ok := overrides[f.Key]; ok {
-			_ = f.Set(&v, raw) // tolerate a stale/invalid stored value; keep the default
+			kept := v
+			if err := f.Set(&v, raw); err != nil {
+				v = kept // never half-applied, whatever Set did before it refused
+				log.Printf("settings: stored value for %q ignored: %.100q %v — using the default %q; save it again on the Settings page to fix this",
+					f.Key, raw, err, f.Get(kept))
+			}
 		}
+	}
+	for _, key := range unusedKeys(overrides) {
+		log.Printf("settings: stored value for %q ignored — this version of Ken has no such editable setting", key)
 	}
 	l.swap(buildSnapshot(v))
 	return nil
+}
+
+// unusedKeys returns, sorted, the stored keys that name no field Load would apply: a setting
+// this version retired or renamed, one that is read-only now, or a row written by a newer Ken.
+func unusedKeys(overrides map[string]string) []string {
+	editable := make(map[string]bool, len(Fields))
+	for _, f := range Fields {
+		editable[f.Key] = !f.ReadOnly && f.Set != nil
+	}
+	var out []string
+	for k := range overrides {
+		if !editable[k] {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Apply validates the submitted form, persists the diffs from default, and swaps

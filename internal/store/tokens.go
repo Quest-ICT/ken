@@ -9,6 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"slices"
+	"strconv"
+	"strings"
 )
 
 const base62Alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -242,4 +245,48 @@ func (s *Store) TouchToken(ctx context.Context, tokenID string) {
 	_, _ = s.W.ExecContext(ctx, `
 UPDATE api_token SET last_used_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
 WHERE token_id=? AND (last_used_at IS NULL OR last_used_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-60 seconds'))`, tokenID)
+}
+
+// CredentialCan reports whether the credential named by handle is still live AND still carries
+// capability. handle is the id a surface's principal carries, never a secret: an api_token's
+// token_id, or "oauth-<grant id>" for a connector.
+//
+// It exists for the byte relay (/comm/files), where a one-time URL is redeemed by a request that
+// presents no token of its own. Revoking a token or withdrawing a connector must stop the URLs it
+// minted, so the relay asks about the credential BEHIND the URL. An OAuth ACCESS TOKEN expiring is
+// not a revocation: the grant is what the human approved and what they withdraw.
+//
+// An unknown handle is (false, nil): fail closed.
+func (s *Store) CredentialCan(ctx context.Context, handle, capability string) (bool, error) {
+	var caps []string
+	if id, ok := strings.CutPrefix(handle, "oauth-"); ok {
+		grantID, err := strconv.ParseInt(id, 10, 64)
+		if err != nil {
+			return false, nil
+		}
+		var scope string
+		err = s.R.QueryRowContext(ctx,
+			`SELECT scope FROM oauth_grant WHERE id=? AND revoked_at IS NULL`, grantID).Scan(&scope)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		caps = GrantedCapabilities(scope)
+	} else {
+		var scopes string
+		err := s.R.QueryRowContext(ctx,
+			`SELECT scopes FROM api_token WHERE token_id=? AND revoked_at IS NULL`, handle).Scan(&scopes)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if err := json.Unmarshal([]byte(scopes), &caps); err != nil {
+			return false, err
+		}
+	}
+	return slices.Contains(caps, capability), nil
 }

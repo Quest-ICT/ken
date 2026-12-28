@@ -169,6 +169,28 @@ func TestWaitingBlocksAnAddressThatKeepsMissing(t *testing.T) {
 	}
 }
 
+// One deleted station asked about on every cycle is one miss, end to end through the
+// handler: this is what a waker does when a station is deleted under a live session.
+func TestWaitingOneDeadStationNeverBlocks(t *testing.T) {
+	h, _ := waitingFixture(t, 3)
+	for i := 0; i < 50; i++ {
+		if rr := ask(h, "203.0.113.5:1", http.MethodPost, stationBody(unknownID)); rr.Code != http.StatusOK {
+			t.Fatalf("lookup %d of the same missing station: %d, want 200", i, rr.Code)
+		}
+	}
+}
+
+// A malformed body carries no id to recognise, so each one counts.
+func TestWaitingMalformedBodiesCountEveryTime(t *testing.T) {
+	h, _ := waitingFixture(t, 3)
+	for i := 0; i < 3; i++ {
+		ask(h, "203.0.113.5:1", http.MethodPost, `{}`)
+	}
+	if rr := ask(h, "203.0.113.5:1", http.MethodPost, stationBody(knownWithMail)); rr.Code != http.StatusForbidden {
+		t.Fatalf("after 3 malformed bodies: %d, want 403", rr.Code)
+	}
+}
+
 // Real stations asked over and over are never misses: one machine with many sessions
 // checking their own mail must never be blocked for it.
 func TestWaitingValidLookupsNeverBlock(t *testing.T) {

@@ -519,6 +519,8 @@ func runServe(args []string) {
 		commDeps := commserver.Deps{
 			Comm: commStore, Store: st, TokenLimiter: rlToken, Metrics: reg,
 			MaxPollWaitSeconds: live.Current().CommPollWaitMaxSec,
+			// The same origin OAuth publishes, so a file link names the host callers already use.
+			PublicBaseURL: publicBaseURL,
 			// Pushes ken.db's links into comm.db's projection after one is auto-created on first
 			// contact. Without it the link exists and the gate that reads the MIRROR still refuses,
 			// so the first message between two stations would fail and the second would work — the
@@ -526,9 +528,9 @@ func runServe(args []string) {
 		}
 		commDepsOut = commDeps
 		commHandler = commserver.NewHTTPHandler(commDeps)
-		// The byte relay: one-time-grant PUT/GET, gated on the comm-file scope and
-		// the live comm_files_enabled switch. Mounted as a prefix because the grant
-		// travels in the path.
+		// The byte relay: PUT/GET on a one-time URL that is itself the credential, minted only
+		// for a caller holding comm-file, and stopped by the live comm_files_enabled switch.
+		// Mounted as a prefix because the grant travels in the path.
 		mux.Handle("/comm/files/", commserver.NewFileHandler(commDeps, commHandler))
 		// The unauthenticated "is mail waiting for this station?" check. NOT mounted on the
 		// mux: it is routed around the outer IPGuard below, because it carries its own guard.

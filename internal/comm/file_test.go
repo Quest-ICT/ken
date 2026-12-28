@@ -83,6 +83,39 @@ func TestOfferValidation(t *testing.T) {
 	}
 }
 
+// The cap is the RELAY's, so it applies to 'upload' alone, and its refusal is about the file.
+func TestOnlyAnUploadIsCappedAndTheRefusalNamesTheLimit(t *testing.T) {
+	ctx := context.Background()
+	l := fileLimits()
+	st := newStore(t, l)
+	a, _, peer := pair(t, st)
+	big := FileOffer{Name: "big.bin", SizeBytes: l.FileMaxBytes + 1, SHA256: shaOf([]byte("x")),
+		NonceSHA256: shaOf([]byte("n"))}
+
+	big.Transfer = "path"
+	if _, err := st.OfferFile(ctx, a, FileAddr{StationID: peer}, big); err != nil {
+		t.Fatalf("a same-host handoff moves no byte through Ken and was refused for its size: %v", err)
+	}
+	big.Transfer = "upload"
+	_, err := st.OfferFile(ctx, a, FileAddr{StationID: peer}, big)
+	if !errors.Is(err, ErrFileTooLarge) || errors.Is(err, ErrTooLarge) {
+		t.Fatalf("oversize upload: %v, want ErrFileTooLarge and not the message-body error", err)
+	}
+	var safe interface{ CallerSafeText() string }
+	if !errors.As(err, &safe) {
+		t.Fatal("the refusal is not CallerSafe, so the caller would read \"internal error\"")
+	}
+	for _, want := range []string{"16 MB", "comm_file_max_mb", "transfer='path'"} {
+		if !strings.Contains(safe.CallerSafeText(), want) {
+			t.Errorf("the refusal does not mention %q: %s", want, safe.CallerSafeText())
+		}
+	}
+	big.SizeBytes = l.FileMaxBytes // exactly the cap is allowed
+	if _, err := st.OfferFile(ctx, a, FileAddr{StationID: peer}, big); err != nil {
+		t.Fatalf("an upload of exactly the cap was refused: %v", err)
+	}
+}
+
 // A path offer delivers immediately: the peer polls a message whose File
 // descriptor carries the validated name and both hashes.
 func TestPathOfferDeliversFileDescriptor(t *testing.T) {

@@ -86,7 +86,8 @@ through the connector, as usual.
 ## The one hazard: a wrong station id
 
 An id that names no station gets `{"mail":false}`, exactly like an empty station, and Ken counts
-it as a **miss**. By default, 10 misses in 600 s from one address block `/comm/waiting` for that
+it as a **miss**. (Since Ken 6.2.0 the same missing id counts once per window; on 6.1.0 every
+request counts.) By default, 10 misses in 600 s from one address block `/comm/waiting` for that
 address for 900 s, and every session on a machine shares its address. So:
 
 - ids come **only** from `station_me`'s own result (hook or bootstrap), never typed;
@@ -99,8 +100,9 @@ address for 900 s, and every session on a machine shares its address. So:
 
 **Stale records:** only live sessions are checked, so a record left by an ended session costs
 nothing. A live session whose station was deleted on the Ken console, though, keeps a
-valid-looking id that misses on every check. At a 600 s interval, ten such sessions alone fill
-the 10-miss window. After deleting a station, end or restart its session; its next `station_me`
+valid-looking id that misses on every check. On Ken 6.1.0, at a 600 s interval, ten such sessions
+alone fill the 10-miss window. From 6.2.0 each counts once per window whatever the interval, so it
+takes ten different deleted stations, not a faster check. After deleting a station, end or restart its session; its next `station_me`
 rewrites the record.
 
 ## Built on Claude Code internals

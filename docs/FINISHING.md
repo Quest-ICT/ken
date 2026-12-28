@@ -64,6 +64,12 @@ afterwards. **A human should be able to open this file and know exactly where we
 > **Slice 7 — retire the channel — is the item this wave did NOT close**, and it is what keeps the
 > COMM and station surfaces outside the byte-level compatibility contract.
 
+**Released: 6.2.0** (2026-12-28) — files between computers with nothing but a one-time link, so a
+claude.ai connector session can send and receive them (Vlad, after m600w's failed transfer of the same
+day). Also: `comm_poll` lists un-acked mail (first half of t-eyrIlzW7; sending redelivered messages as
+stubs is not decided), the mail check counts a repeated missing station once, the file size cap covers
+uploads only, and ignored stored settings are logged at startup.
+
 **Released: 6.1.0** (2026-11-17) — `POST /comm/waiting`, a mail check answered with one boolean to
 anyone holding a station id, so a Claude Code hook can learn about mail with `curl` while the
 claude.ai connector is down. First slice of t-RTv78Q8R (Ken independent of Anthropic's

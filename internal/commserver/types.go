@@ -301,6 +301,12 @@ type pollOut struct {
 	// which put a failure signal behind the same delivery that had just failed, gave it
 	// its own expiry, and made a deleting pass into a writing one.
 	Notices []noticeView `json:"notices,omitempty"`
+	// AckOwed, AckOwedTotal and AckNote are absent when nothing is owed. kb_get has asked for
+	// outcomes this way since OutcomeOwed; comm_poll never asked for acks, and in one
+	// conversation cc-self recorded every outcome and acked nothing (2026-09-01).
+	AckOwed      []ackOwedView `json:"ack_owed,omitempty" jsonschema:"messages you were handed and have not acknowledged, oldest first, in every scope. Each is sent again in full on every poll until you comm_ack it"`
+	AckOwedTotal int           `json:"ack_owed_total,omitempty" jsonschema:"how many you owe in all; more than the length of ack_owed when the list was cut"`
+	AckNote      string        `json:"ack_note,omitempty"`
 	// YouAre is the station this endpoint is bound to — see channelsOut.YouAre. Carried on
 	// the poll because that is the call a session makes most, and a credential mix-up is
 	// cheapest to catch on the first loop rather than after a reply has gone out.
@@ -350,6 +356,16 @@ type ackOut struct {
 	Note string `json:"note,omitempty"`
 }
 
+// ackOwedView names one un-acked message without repeating its body, which is the expensive part.
+type ackOwedView struct {
+	MessageID        string `json:"message_id"`
+	From             string `json:"from"`
+	Scope            string `json:"scope"`
+	Seq              int64  `json:"seq"`
+	FirstDeliveredAt string `json:"first_delivered_at"`
+	DeliveryCount    int    `json:"delivery_count"`
+}
+
 // --- file exchange (comm-file scope; docs/COMM.md §11) ---
 
 type fileOfferIn struct {
@@ -382,8 +398,12 @@ type fileOfferIn struct {
 type fileOfferOut struct {
 	AttachmentID string `json:"attachment_id"`
 	MessageID    string `json:"message_id,omitempty" jsonschema:"path transfers: the offer message is already queued for the peer"`
-	UploadURL    string `json:"upload_url_path,omitempty" jsonschema:"upload transfers: PUT the file here, on the same Ken host you are connected to, with your usual Authorization header. Example: curl -T FILE -H \"Authorization: Bearer $TOKEN\" BASE_URL+this_path. One use, expires in minutes"`
-	ExpiresAt    string `json:"expires_at"`
+	// UploadURL is whole, host included. UploadURLPath is the same link without the host, kept
+	// because a session begun before 6.2.0 holds a description that names that field.
+	UploadURL     string `json:"upload_url,omitempty" jsonschema:"upload transfers: PUT the file here with curl -T FILE. No Authorization header: this link is the credential. One use, expires in minutes; do not share it"`
+	UploadURLPath string `json:"upload_url_path,omitempty" jsonschema:"the same link without the host"`
+	HowTo         string `json:"how_to,omitempty" jsonschema:"the exact command to run"`
+	ExpiresAt     string `json:"expires_at"`
 }
 
 type fileGrantIn struct {
@@ -395,11 +415,13 @@ type fileGrantIn struct {
 }
 
 type fileGrantOut struct {
-	DownloadURL string `json:"download_url_path" jsonschema:"GET this path on the same Ken host, with your usual Authorization header, and save the body to a file. One use, expires in minutes; call again if you need another"`
-	Name        string `json:"name"`
-	SizeBytes   int64  `json:"size_bytes"`
-	SHA256      string `json:"sha256" jsonschema:"verify your downloaded file against this"`
-	ExpiresAt   string `json:"expires_at"`
+	DownloadURL     string `json:"download_url" jsonschema:"GET this and save the body to a file. No Authorization header: this link is the credential. One use, expires in minutes; call again if you need another; do not share it"`
+	DownloadURLPath string `json:"download_url_path" jsonschema:"the same link without the host"`
+	HowTo           string `json:"how_to" jsonschema:"the exact command to run"`
+	Name            string `json:"name"`
+	SizeBytes       int64  `json:"size_bytes"`
+	SHA256          string `json:"sha256" jsonschema:"verify your downloaded file against this"`
+	ExpiresAt       string `json:"expires_at"`
 }
 
 type directoryIn struct {

@@ -21,8 +21,9 @@ import (
 // ScopeComm is the capability required by every tool on this endpoint.
 //
 // ScopeCommFile gates file exchange, and it is ENFORCED — at commserver.go's file tool
-// handlers and again at files.go's byte-relay HTTP surface. Both were checked when this
-// comment was corrected.
+// handlers, which are the only place a transfer URL is minted, and again when files.go's
+// byte relay redeems one: the credential that minted it must still be live and still carry
+// this scope (store.CredentialCan). Both were checked when this comment was corrected.
 //
 // IT SAID "RESERVED and required by nothing yet" UNTIL 2026-08-24, long after it started
 // being required by two things. A reader auditing the scope model from this block would
@@ -62,6 +63,27 @@ type principal struct {
 }
 
 type ctxKey struct{}
+
+// baseURLKey carries the public origin this request reached Ken on, so a tool result can name a
+// whole URL. A caller shown only a path had to know or guess the host (m600w, 2026-12-28).
+type baseURLKey struct{}
+
+// publicBase is the origin for r: the operator's canonical one when main wires it (the ACME
+// domain, or what a trusted proxy reports), else what the request itself says.
+func publicBase(d Deps, r *http.Request) string {
+	if d.PublicBaseURL != nil {
+		return d.PublicBaseURL(r)
+	}
+	if r.TLS != nil {
+		return "https://" + r.Host
+	}
+	return "http://" + r.Host
+}
+
+func baseURLFrom(ctx context.Context) string {
+	b, _ := ctx.Value(baseURLKey{}).(string)
+	return b
+}
 
 func withPrincipal(ctx context.Context, p *principal) context.Context {
 	return context.WithValue(ctx, ctxKey{}, p)
@@ -138,7 +160,7 @@ func authMiddleware(st *store.Store, limiter ratelimit.Limiter, reg *metrics.Reg
 
 // authenticate resolves a bearer to a comm principal from EITHER a `ken_<id>_<secret>` API token
 // or an OAuth access token, in both cases requiring requiredScope (`comm` for the MCP transport,
-// `comm-file` for the byte-relay HTTP surface).
+// the byte relay takes no bearer: its one-time URL is the credential).
 //
 // *** OAUTH IS ACCEPTED HERE AS OF §10 STEP 2, AND THAT IS THE POINT OF THE STEP. ***
 //
@@ -176,7 +198,7 @@ func authenticate(ctx context.Context, st *store.Store, tok, requiredScope strin
 			return nil, err
 		}
 		return &principal{
-			TokenID: "dev",
+			TokenID: devHandle,
 			ActorID: actorID,
 			Scopes:  map[string]bool{ScopeComm: true, ScopeCommFile: true},
 		}, nil
@@ -292,6 +314,13 @@ func authenticateOAuth(ctx context.Context, st *store.Store, tok, requiredScope 
 		Scopes:  set,
 	}, nil
 }
+
+// devHandle is the principal id of the KEN_DEV_TOKEN bypass. It names no stored credential.
+const devHandle = "dev"
+
+// isDevHandle reports whether a mailbox was last used by the dev bypass, on a server where that
+// bypass is still switched on.
+func isDevHandle(handle string) bool { return handle == devHandle && os.Getenv("KEN_DEV_TOKEN") != "" }
 
 // isDevToken reports whether this bearer is the KEN_DEV_TOKEN. False whenever the variable is
 // unset, which is the ordinary case.

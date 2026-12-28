@@ -24,7 +24,7 @@ type fileFixture struct {
 	a, b    *comm.Endpoint
 	channel string
 	tok     string // comm,comm-file scoped token — the endpoints' owner
-	commTok string // comm-only token, for the scope-refusal case
+	tokID   string // its public id, the handle the mailboxes carry
 }
 
 func newFileFixture(t *testing.T) *fileFixture {
@@ -33,7 +33,6 @@ func newFileFixture(t *testing.T) *fileFixture {
 	kb := newKB(t)
 
 	tok := mintToken(t, kb, "file-agent", "comm", "comm-file")
-	commTok := mintToken(t, kb, "msg-agent", "comm")
 
 	l := comm.DefaultLimits()
 	l.FilesEnabled = true
@@ -69,7 +68,7 @@ func newFileFixture(t *testing.T) *fileFixture {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	return &fileFixture{deps: deps, srv: srv, cs: cs, a: a, b: b, channel: ch, tok: tok, commTok: commTok}
+	return &fileFixture{deps: deps, srv: srv, cs: cs, a: a, b: b, channel: ch, tok: tok, tokID: p.TokenID}
 }
 
 func (f *fileFixture) do(t *testing.T, method, urlPath, bearer string, body []byte) *http.Response {
@@ -113,21 +112,16 @@ func TestFileRelayRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Upload with the wrong token first: the grant alone must not be enough.
-	resp := f.do(t, "PUT", "/comm/files/"+res.UploadGrant, f.commTok, content)
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("comm-only token uploaded: HTTP %d", resp.StatusCode)
-	}
-	// The failed attempt consumed nothing server-side? It DID consume the grant?
-	// No: scope refusal happens before grant resolution, so the grant survives.
-	resp = f.do(t, "PUT", "/comm/files/"+res.UploadGrant, f.tok, content)
+	// NO TOKEN ANYWHERE IN THIS TEST. The URL is the credential: a claude.ai connector session
+	// has no token to send, and until 6.2.0 this PUT answered 401.
+	resp := f.do(t, "PUT", "/comm/files/"+res.UploadGrant, "", content)
 	if resp.StatusCode != http.StatusCreated {
 		b, _ := io.ReadAll(resp.Body)
 		t.Fatalf("upload: HTTP %d: %s", resp.StatusCode, b)
 	}
 
 	// Grant reuse must 404.
-	resp = f.do(t, "PUT", "/comm/files/"+res.UploadGrant, f.tok, content)
+	resp = f.do(t, "PUT", "/comm/files/"+res.UploadGrant, "", content)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("grant reuse: HTTP %d, want 404", resp.StatusCode)
 	}
@@ -146,9 +140,12 @@ func TestFileRelayRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp = f.do(t, "GET", "/comm/files/"+g, f.tok, nil)
+	resp = f.do(t, "GET", "/comm/files/"+g, "", nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("download: HTTP %d", resp.StatusCode)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("Cache-Control = %q: with no Authorization on the request, only this keeps a shared cache from storing the file", cc)
 	}
 	got, _ := io.ReadAll(resp.Body)
 	if !bytes.Equal(got, content) {
@@ -163,6 +160,99 @@ func TestFileRelayRoundTrip(t *testing.T) {
 	}
 	if cd := resp.Header.Get("Content-Disposition"); cd != `attachment; filename="handout.md"` {
 		t.Fatalf("Content-Disposition = %q", cd)
+	}
+}
+
+// A download link is single-use too, and each direction's link refuses the other's method.
+func TestALinkWorksOnceAndInOneDirection(t *testing.T) {
+	ctx := context.Background()
+	f := newFileFixture(t)
+	content := []byte("one use, one way")
+	res, err := f.cs.OfferFile(ctx, f.a, comm.FileAddr{StationID: f.channel}, comm.FileOffer{
+		Name: "x", SizeBytes: int64(len(content)), SHA256: hexSHA(content), Transfer: "upload",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp := f.do(t, "GET", "/comm/files/"+res.UploadGrant, "", nil); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET on an upload link: HTTP %d, want 404", resp.StatusCode)
+	}
+	if resp := f.do(t, "PUT", "/comm/files/"+res.UploadGrant, "", content); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload: HTTP %d", resp.StatusCode)
+	}
+	g, _, err := f.cs.GrantDownload(ctx, f.b, res.Attachment.AttachmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp := f.do(t, "PUT", "/comm/files/"+g, "", content); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("PUT on a download link: HTTP %d, want 404", resp.StatusCode)
+	}
+	if resp := f.do(t, "GET", "/comm/files/"+g, "", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("download: HTTP %d", resp.StatusCode)
+	}
+	if resp := f.do(t, "GET", "/comm/files/"+g, "", nil); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("second use of a download link: HTTP %d, want 404", resp.StatusCode)
+	}
+}
+
+// Sessions whose tool descriptions predate 6.2.0 still send an Authorization header, sometimes a
+// wrong one. It is ignored: it can neither help nor hurt.
+func TestAnAuthorizationHeaderIsIgnoredByTheRelay(t *testing.T) {
+	ctx := context.Background()
+	f := newFileFixture(t)
+	content := []byte("old habits")
+	for i, bearer := range []string{f.tok, "ken_bogus_token", "not even a token"} {
+		res, err := f.cs.OfferFile(ctx, f.a, comm.FileAddr{StationID: f.channel}, comm.FileOffer{
+			Name: "x", SizeBytes: int64(len(content)), SHA256: hexSHA(content), Transfer: "upload",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp := f.do(t, "PUT", "/comm/files/"+res.UploadGrant, bearer, content); resp.StatusCode != http.StatusCreated {
+			t.Fatalf("case %d: HTTP %d, want 201", i, resp.StatusCode)
+		}
+		if resp := f.do(t, "GET", "/comm/files/nosuchgrant", bearer, nil); resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("case %d: a header made a bad link answer HTTP %d, want 404", i, resp.StatusCode)
+		}
+	}
+}
+
+// Revoking the credential that minted a link kills the link, in both directions, although the
+// request presents no credential of its own.
+func TestRevokingTheCredentialKillsItsLinks(t *testing.T) {
+	ctx := context.Background()
+	f := newFileFixture(t)
+	content := []byte("revoked")
+	offer := func() string {
+		res, err := f.cs.OfferFile(ctx, f.a, comm.FileAddr{StationID: f.channel}, comm.FileOffer{
+			Name: "x", SizeBytes: int64(len(content)), SHA256: hexSHA(content), Transfer: "upload",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.UploadGrant
+	}
+	// One finished upload, so a download link can exist.
+	if resp := f.do(t, "PUT", "/comm/files/"+offer(), "", content); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("control upload: HTTP %d", resp.StatusCode)
+	}
+	msgs, err := f.cs.Poll(ctx, f.b, 10)
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("poll: %v %d", err, len(msgs))
+	}
+	down, _, err := f.cs.GrantDownload(ctx, f.b, msgs[0].File.AttachmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := offer()
+	if err := f.deps.Store.RevokeToken(ctx, f.tokID); err != nil {
+		t.Fatal(err)
+	}
+	if resp := f.do(t, "PUT", "/comm/files/"+up, "", content); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("upload link of a revoked token: HTTP %d, want 404", resp.StatusCode)
+	}
+	if resp := f.do(t, "GET", "/comm/files/"+down, "", nil); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("download link of a revoked token: HTTP %d, want 404", resp.StatusCode)
 	}
 }
 
@@ -236,12 +326,12 @@ func TestFilesDisabledIsALiveKillSwitch(t *testing.T) {
 	}
 }
 
-// No token, garbage grants, and path probing all fail closed.
+// Garbage grants, wrong methods and path probing all fail closed.
 func TestRelayFailsClosed(t *testing.T) {
 	f := newFileFixture(t)
 
-	if resp := f.do(t, "PUT", "/comm/files/whatever", "", []byte("x")); resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("no token: HTTP %d", resp.StatusCode)
+	if resp := f.do(t, "PUT", "/comm/files/whatever", "", []byte("x")); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("made-up upload link: HTTP %d", resp.StatusCode)
 	}
 	if resp := f.do(t, "GET", "/comm/files/nosuchgrant", f.tok, nil); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("bad grant: HTTP %d", resp.StatusCode)

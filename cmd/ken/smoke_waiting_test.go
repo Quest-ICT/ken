@@ -103,12 +103,20 @@ func TestBinaryRoutesTheMailCheckAroundTheSharedGuard(t *testing.T) {
 			"so the shared guard is not in front of the mux", got)
 	}
 
+	// ONE DEAD STATION ASKED ABOUT FOREVER IS ONE MISS: a waker whose station was deleted must
+	// not stop the mail check for every other session on its machine.
+	for i := 0; i < 10; i++ {
+		if c, out := check("203.0.113.8", "ZZZZZZZZZZZZZZZ9"); c != http.StatusOK {
+			t.Fatalf("lookup %d of the same missing station: %d %s, want 200", i, c, out)
+		}
+	}
+
 	// THE MISS BLOCK COVERS THE MAIL CHECK ONLY.
 	for i := 0; i < 3; i++ {
-		check("203.0.113.7", "ZZZZZZZZZZZZZZZ9")
+		check("203.0.113.7", fmt.Sprintf("ZZZZZZZZZZZZZZZ%d", i))
 	}
 	if c, out := check("203.0.113.7", a); c != http.StatusForbidden {
-		t.Fatalf("after 3 lookups of a missing station: %d %s, want 403", c, out)
+		t.Fatalf("after lookups of 3 different missing stations: %d %s, want 403", c, out)
 	}
 	if c := page("203.0.113.7"); c != http.StatusOK && c != http.StatusFound && c != http.StatusSeeOther {
 		t.Fatalf("the mail-check block reached the rest of Ken: GET / answered %d", c)

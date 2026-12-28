@@ -103,9 +103,10 @@ existence. That is doing real containment work — see §2.4(f).
 ```
 /mcp             EVERY tool            one credential carrying every capability:
                                        kb_* + comm_* + station_*, all of them, or none
-/comm/files/{g}  file transfer         a token carrying `comm-file` that OWNS the mailbox the
-                                       grant was minted for, PLUS the single-use grant in the
-                                       path — and the live `comm_files_enabled` switch on top
+/comm/files/{g}  file transfer         the one-time link itself: no token, no Authorization
+                                       header. Minted only for a caller holding `comm-file`,
+                                       and dead once used, expired or its credential is
+                                       revoked — with the live `comm_files_enabled` on top
 ```
 
 `/comm/mcp` and `/station/mcp` are **deleted**. They existed because the three surfaces took
@@ -296,10 +297,13 @@ is routed around the per-IP guard above: it neither spends `rl_ip_rpm` nor count
 is that every Claude Code session on a workstation calls from one address, so if a stale station
 id in one session's hook fed the shared block, every session on that machine would lose Ken —
 MCP included — for the lockout. What gets an address blocked here is *misses*: a lookup naming a
-station that does not exist, a malformed body, or a method other than POST. Misses are counted
+station that does not exist, a malformed body, or a method other than POST. **Asking about the
+same missing station again counts once per window** (6.2.0), so a waker whose station was deleted
+cannot block its machine, while an enumerator, who needs a new id for every guess, is caught as
+fast as before. Misses are counted
 in a window (`rl_waiting_miss_window_sec`), not as a streak, so a real lookup in between does not
 reset the count. Throttling (429) is never a miss. Each block is logged once:
-`ratelimit: /comm/waiting blocked <addr> for <lockout> after <n> lookups that named no station`.
+`ratelimit: /comm/waiting blocked <addr> for <lockout> after <n> different lookups that named no station (or were malformed) within <window>`.
 **If that line names your own workstation**, a hook there holds a station id that no longer
 exists. Loopback and `rl_allow_cidrs` bypass this guard as they bypass the other, and
 `rl_enabled` off switches both off. The protocol is in docs/COMM.md, "The mail check".
@@ -407,6 +411,15 @@ configuration choice. All 16 are live.
 | File lifetime (seconds) | `comm_file_ttl_sec` | 86400 | 60–2592000 |
 | Transfer grant lifetime (seconds) | `comm_grant_ttl_sec` | 300 | 60–3600 |
 | Station claim lease (seconds) | `comm_claim_lease_sec` | 900 | 30–3600 |
+
+**`comm_file_max_mb` caps only what passes through Ken** (`transfer='upload'`). A same-computer
+`transfer='path'` offer moves no byte through Ken and has no size limit (until 6.2.0 it was capped
+too, and refused with an error about the *message body*).
+
+**`comm_grant_ttl_sec` is how long an unused file link works**, and the link is the only thing a
+transfer needs. Whoever holds an unused link can use it within that time, so keep it short, and
+if a reverse proxy in front of Ken logs request paths, treat `/comm/files/` lines as sensitive
+for that long. Ken itself does not log the link.
 
 **`comm_message_ttl_sec` was renamed and its meaning changed with it.** It was "Message
 lifetime"; it is now "Lifetime after delivery", and **the clock starts when the recipient is

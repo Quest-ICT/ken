@@ -1,7 +1,9 @@
 package settings_test
 
 import (
+	"bytes"
 	"context"
+	"log"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -100,6 +102,50 @@ func TestApplyPersistsAndReloads(t *testing.T) {
 	over, _ := st.GetSettings(ctx)
 	if _, ok := over["rl_ip_rpm"]; ok {
 		t.Fatal("a value equal to the default should not be stored as an override")
+	}
+}
+
+// A stored value Load cannot use is ignored, the default stays in force, and the log says
+// so. Written straight to the store because Apply would refuse to save these.
+func TestLoadLogsEveryStoredSettingItIgnores(t *testing.T) {
+	ctx := context.Background()
+	st := testStore(t)
+	if err := st.SetSettings(ctx, map[string]string{
+		"rl_ip_rpm":       "99999999999", // out of range
+		"trusted_proxies": "not-a-cidr",  // not a CIDR
+		"rl_ip_burst":     "300",         // good: applied, not logged
+		"tls_mode":        "acme",        // read-only
+		"retired_setting": "1",           // unknown to this version
+	}, nil, "test"); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	l := settings.New(st, testDefaults)
+	if err := l.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.Current(); got.IPPerMin != 120 || got.TrustedProxies != "" || got.IPBurst != 300 {
+		t.Fatalf("IPPerMin=%d TrustedProxies=%q IPBurst=%d, want 120, \"\" and 300",
+			got.IPPerMin, got.TrustedProxies, got.IPBurst)
+	}
+	out := buf.String()
+	for _, key := range []string{"rl_ip_rpm", "trusted_proxies", "tls_mode", "retired_setting"} {
+		if n := strings.Count(out, `stored value for "`+key+`" ignored`); n != 1 {
+			t.Errorf("%s: %d log lines, want exactly 1 in:\n%s", key, n, out)
+		}
+	}
+	if !strings.Contains(out, `using the default "120"`) {
+		t.Errorf("the line must name the default in force:\n%s", out)
+	}
+	if strings.Contains(out, "rl_ip_burst") {
+		t.Errorf("a value that was applied must not be logged:\n%s", out)
+	}
+	if !strings.Contains(out, "99999999999") {
+		t.Errorf("the line must show the value that was refused:\n%s", out)
 	}
 }
 

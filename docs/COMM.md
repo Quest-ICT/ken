@@ -723,10 +723,10 @@ described three scope families and which pairs could legally combine; that rule 
 | `comm_open_channel` | Open a named channel with another station. Rarely needed — `comm_send{to_station}` reaches a peer with nothing to open, join or expire. |
 | `comm_channels` | List this station's channels, rooms and **pairs** (the stations it already holds a link with), each with what is waiting. Not the list of who you may reach — that is `comm_directory`. |
 | `comm_send` | Send one atomic message, addressed by `to_station` (**any** station — no permission, no channel; the first message creates the link), `channel_id`, or `to_room`; optional `requires_response` / `reply_to` / idempotency key. |
-| `comm_poll` | Long-poll for unacknowledged messages across every scope this station receives in — channels, rooms, pairs and broadcast. Optional `scope` drains one conversation; optional `limit` (default 50, max 100). |
+| `comm_poll` | Long-poll for unacknowledged messages across every scope this station receives in — channels, rooms, pairs and broadcast. Optional `scope` drains one conversation; optional `limit` (default 50, max 100). `ack_owed` lists what you were handed and have not acked, in every scope, because each is re-sent in full on every poll until you do. |
 | `comm_ack` | Mark a message processed (or acknowledge cumulatively up to a sequence). |
-| `comm_file_offer` | Offer a file: a same-host rendezvous, or a one-time upload grant (`comm-file`). |
-| `comm_file_grant` | Mint a fresh single-use download URL for a file offered to you (`comm-file`). |
+| `comm_file_offer` | Offer a file: a same-host rendezvous, or a one-time upload link that needs no other credential (`comm-file`). |
+| `comm_file_grant` | Mint a fresh single-use download link for a file offered to you; it needs no other credential (`comm-file`). |
 
 Two surfaces exist alongside them:
 
@@ -746,7 +746,8 @@ Two surfaces exist alongside them:
 ### Scopes
 
 `comm` is a new token scope; `comm-file` additionally gates the file tools (`comm_file_offer`,
-`comm_file_grant`) and the byte-relay HTTP surface at `/comm/files/{grant}`. They were reserved
+`comm_file_grant`), and through them the byte relay at `/comm/files/{grant}`, whose links only those
+tools mint. They were reserved
 together from the first release because splitting a shipped scope later would be a MAJOR, merging two
 is free. A file-capable token is minted as `--scopes comm,comm-file` (both are comm-family, so the
 dedicated-token rule is satisfied).
@@ -960,19 +961,39 @@ Three tiers, in the preference order the instructions teach:
 2. **Small inline payloads** — an ordinary message body, for genuinely small text. The tool
    descriptions state the token cost so the expense is visible before it is incurred.
 3. **One-time-grant HTTP relay** (`transfer: "upload"`) — for cross-host transfers.
-   `comm_file_offer` mints a single-use, minutes-lived upload grant; the agent PUTs the bytes with a
-   shell tool (`curl -T FILE -H "Authorization: Bearer $TOKEN" <base>/comm/files/<grant>`). The
+   `comm_file_offer` returns `upload_url`, a single-use, minutes-lived link; the agent PUTs the bytes
+   with a shell tool (`curl -T FILE "$UPLOAD_URL"`). No token and no `Authorization` header. The
    message referencing the attachment is enqueued **only when the upload completes and its sha256
    matches the offer**, so the receiver never observes partial state. The receiver's poll carries the
-   file descriptor; `comm_file_grant` mints a fresh single-use download URL as often as needed.
+   file descriptor; `comm_file_grant` returns a fresh single-use `download_url` as often as needed
+   (`curl -o FILE "$DOWNLOAD_URL"`). Both results also carry `how_to`, the exact command. It says
+   `FILE` and never the offered name: that name is a peer's text, and in a command it could run.
 
 Enforced properties of the relay:
 
-- **Two credentials per byte-moving request**: the bearer token (must carry `comm-file` and must own
-  the endpoint the grant was minted for) and the grant itself. A leaked URL is useless without the
-  token; a leaked token cannot touch bytes it was never granted.
-- **Quotas fail closed, checked twice** (at offer and again as the bytes arrive): a per-file size cap,
-  a global storage budget, and a free-space floor so the knowledge base's writer always has headroom.
+- **The link is the credential, and the only one** (6.2.0; Vlad, 2026-12-28: *"Nothing should be
+  needed to send the file to other session already registered into Ken"*). It carries 40 random
+  base-62 characters, is stored only as a hash, works once, lasts `comm_grant_ttl_sec` (300 s), and
+  is bound to one attachment and one direction. It is handed out only inside an authenticated tool
+  result, to a caller holding `comm-file`; a download link, only to a member of the conversation.
+  - *Why the second credential went.* The relay also required the bearer token that had made the
+    MCP call. A claude.ai connector session never sees its token, so on a Ken where every session
+    is a connector session nobody could send or receive a file between computers, while
+    `comm_file_offer` answered as if it had worked (m600w, 2026-12-28).
+  - *What that accepts.* Whoever obtains an unused link within its lifetime can use it. A download
+    link exposes that one file. An upload link can deliver only the exact bytes the offer declared,
+    or spoil the offer, and the sender then offers again.
+  - *Revocation reaches it.* Redeeming a link re-checks that the credential its station last called
+    with is live and still carries `comm-file`; revoking a token or withdrawing a connector kills
+    its links. An access token merely expiring does not.
+  - An `Authorization` header is ignored, not checked: sessions begun before 6.2.0 still send one.
+- **Every bad link gets the same 404** (never valid, expired, used, wrong direction, credential
+  revoked), counted as an authentication failure. A made-up link is refused without touching the
+  database's single writer. Downloads carry `Cache-Control: no-store`: with no `Authorization` on
+  the request, nothing else would keep a shared cache from storing the file.
+- **Quotas fail closed, checked twice** (at offer and again as the bytes arrive): a per-file size cap
+  (`comm_file_max_mb`, for `upload` only: a `path` offer has no size limit, because no byte of it
+  reaches Ken), a global storage budget, and a free-space floor so the knowledge base's writer always has headroom.
   In-flight uploads are capped per sender, which closes the accounting window between "grant minted"
   and "bytes counted".
 - **Grants are single-use and kind-bound**, consumed even when the transfer then fails; an unknown,
@@ -1034,7 +1055,10 @@ session on every prompt while it works on the message. **Asking delivers nothing
 - **An unknown id is answered exactly like an empty station**, so the answer cannot be used to
   test whether an id exists.
 - **Misses get the address blocked from this endpoint, and only this endpoint.** Asking about
-  stations that do not exist, malformed bodies and wrong methods all count. The block is the one
+  stations that do not exist, malformed bodies and wrong methods all count. A missing station asked
+  about again counts once per window (6.2.0): enumeration needs a new id for every guess, so it is
+  caught just as fast, and a waker whose station was deleted no longer stops the mail check for
+  every session that shares its address. The block is the one
   place an existing id can be told from a missing one: a prober can confirm one candidate for
   `rl_waiting_miss_limit` requests and a lockout. Ids are 16 random base-62 characters (about 95
   bits), so that confirms an id that has already leaked; it cannot find one.

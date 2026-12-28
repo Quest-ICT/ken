@@ -38,6 +38,10 @@ var (
 	ErrQuota = errors.New("file storage quota exceeded")
 	// ErrBadName means the offered name failed validation.
 	ErrBadName = errors.New("invalid attachment name")
+	// ErrFileTooLarge means an 'upload' offer is over the relay's per-file cap. Its own error
+	// since 6.2.0: it used to be ErrTooLarge, whose text is about MESSAGE BODIES, so an oversize
+	// file was refused with "message body too large — send a shorter message" (cc-self, 2026-12-10).
+	ErrFileTooLarge = errors.New("file too large to relay")
 )
 
 // clampTTL resolves a caller-supplied lifetime against the operator's configured
@@ -306,8 +310,8 @@ func (s *Store) OfferFile(ctx context.Context, ep *Endpoint, addr FileAddr, in F
 	if !ok {
 		return nil, CallerSafe(errors.New("sha256 must be 64 hex digits"))
 	}
-	if in.SizeBytes <= 0 || in.SizeBytes > l.FileMaxBytes {
-		return nil, ErrTooLarge
+	if in.SizeBytes <= 0 {
+		return nil, CallerSafe(errors.New("size_bytes must be the file's exact size in bytes, and more than 0"))
 	}
 	var nonce string
 	switch in.Transfer {
@@ -319,6 +323,15 @@ func (s *Store) OfferFile(ctx context.Context, ep *Endpoint, addr FileAddr, in F
 			return nil, CallerSafe(errors.New("path transfer requires nonce_sha256 (64 hex digits) — see the rendezvous protocol"))
 		}
 	case "upload":
+		// ONLY AN UPLOAD IS CAPPED. The cap protects the disk the relay shares with the knowledge
+		// base; a 'path' transfer puts no byte on it, whatever size it declares.
+		if in.SizeBytes > l.FileMaxBytes {
+			return nil, CallerSafe(fmt.Errorf(
+				"%w: size_bytes %d is over this Ken's %d MB limit for a file relayed with transfer='upload'. "+
+					"On the SAME computer use transfer='path', which has no size limit. Otherwise your human can raise "+
+					"\"Max file size (MB)\" (comm_file_max_mb) on the Settings page",
+				ErrFileTooLarge, in.SizeBytes, l.FileMaxBytes>>20))
+		}
 		if err := s.CheckFileQuota(ctx, in.SizeBytes); err != nil {
 			return nil, err
 		}
@@ -615,7 +628,7 @@ func (s *Store) enqueueOfferMessage(ctx context.Context, t *sql.Tx, ep *Endpoint
 type GrantInfo struct {
 	AttachmentRow int64
 	AttachmentID  string
-	EndpointToken string // token_id owning the grant's endpoint — the HTTP caller must match
+	EndpointToken string // token_id owning the grant's endpoint — must still be live when the grant is redeemed
 	RecipientRow  int64  // the attachment's recipient (for the upload-completion notify)
 	Name          string
 	SizeBytes     int64
@@ -627,9 +640,25 @@ type GrantInfo struct {
 // the transfer then fails — the agent mints a fresh grant rather than retrying a
 // credential that has been on the wire. An unknown, expired, consumed, or
 // wrong-kind grant are all ErrNotFound: indistinguishable on purpose.
+//
+// A GRANT THAT DOES NOT EXIST NEVER REACHES THE WRITER. The relay takes no other credential, so
+// anyone can present a string here; refusing it on the read pool means guessing cannot queue for
+// the one connection every durable write waits on. That read decides nothing else: the
+// transaction below checks again, and it alone makes the grant single-use.
 func (s *Store) ConsumeGrant(ctx context.Context, plaintext, kind string) (*GrantInfo, error) {
+	var live int
+	err := s.R.QueryRowContext(ctx, `
+SELECT 1 FROM transfer_grant
+WHERE grant_sha256=? AND kind=? AND consumed_at IS NULL
+  AND expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')`, sha256Hex(plaintext), kind).Scan(&live)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
 	var gi GrantInfo
-	err := s.tx(ctx, func(t *sql.Tx) error {
+	err = s.tx(ctx, func(t *sql.Tx) error {
 		var grantRow int64
 		var attRow int64
 		err := t.QueryRowContext(ctx, `

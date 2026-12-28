@@ -31,6 +31,14 @@ import (
 //     from this endpoint for Lockout (403). Vlad, 2026-11-17: asking for stations that do
 //     not exist is what gets an address blocked.
 //
+// A REPEATED ID IS ONE MISS PER WINDOW. What the counter must catch is enumeration, and an
+// enumerator needs a NEW id for every guess, so counting distinct ids catches it exactly as
+// fast. Counting requests instead punished the opposite case: a waker asking again and again
+// about one station that had been deleted. Every session on a workstation shares one address,
+// so five such sessions checking every 300 s would have reached ten misses in 600 s and
+// stopped mail checks for all of them (cc-self, 2026-12-04). A request with no usable id — a
+// malformed body, a wrong method — still counts every time.
+//
 // A WINDOW, NOT A STREAK. The IPGuard counts consecutive rejections and resets on an
 // allowed request. Here a hit does not reset the count: if it did, a prober holding one
 // real id could interleave it to keep its miss count at zero forever.
@@ -55,6 +63,7 @@ type ProbeGuard struct {
 
 type missInfo struct {
 	count       int
+	ids         map[string]struct{} // ids already counted in this window; at most missLimit
 	windowStart time.Time
 	until       time.Time // zero unless blocked
 	seen        time.Time
@@ -65,7 +74,7 @@ type ProbeConfig struct {
 	Enabled    bool
 	PerMin     int
 	Burst      int
-	MissLimit  int           // misses inside MissWindow before a block; 0 = never block
+	MissLimit  int           // misses inside MissWindow before a block, a repeated id counting once; 0 = never block
 	MissWindow time.Duration // the window misses are counted in
 	Lockout    time.Duration // how long a block lasts
 	Allow      []*net.IPNet  // extra allowlisted CIDRs (loopback is always allowed)
@@ -132,10 +141,12 @@ func (g *ProbeGuard) Admit(r *http.Request) Verdict {
 }
 
 // Miss records one request from key that was not a well-formed lookup of an existing
-// station. Reaching MissLimit inside the window blocks key for Lockout and logs it once,
+// station. id is the well-formed id that named no station, and counts once per window
+// however often it is asked; pass "" when the request carried no usable id, which always
+// counts. Reaching MissLimit inside the window blocks key for Lockout and logs it once,
 // so a stale id in one of our own hooks shows up in the log instead of failing silently.
 // An empty key (allowlisted caller) and a nil guard are no-ops.
-func (g *ProbeGuard) Miss(key string) {
+func (g *ProbeGuard) Miss(key, id string) {
 	if g == nil || key == "" || g.missLimit <= 0 {
 		return
 	}
@@ -161,13 +172,22 @@ func (g *ProbeGuard) Miss(key string) {
 		*m = missInfo{} // a lockout elapsed: start clean
 	}
 	if m.windowStart.IsZero() || now.Sub(m.windowStart) > g.missWindow {
-		m.count, m.windowStart = 0, now
+		m.count, m.windowStart, m.ids = 0, now, nil
+	}
+	m.seen = now
+	if id != "" {
+		if _, counted := m.ids[id]; counted {
+			return
+		}
+		if m.ids == nil {
+			m.ids = map[string]struct{}{}
+		}
+		m.ids[id] = struct{}{}
 	}
 	m.count++
-	m.seen = now
 	if m.count >= g.missLimit {
 		m.until = now.Add(g.lockout)
-		log.Printf("ratelimit: /comm/waiting blocked %s for %s after %d lookups that named no station (or were malformed) within %s",
+		log.Printf("ratelimit: /comm/waiting blocked %s for %s after %d different lookups that named no station (or were malformed) within %s",
 			key, g.lockout, m.count, g.missWindow)
 	}
 }
@@ -202,7 +222,7 @@ func (rg *ReloadableProbeGuard) Store(g *ProbeGuard) { rg.p.Store(g) }
 func (rg *ReloadableProbeGuard) Admit(r *http.Request) Verdict { return rg.p.Load().Admit(r) }
 
 // Miss delegates to the current guard.
-func (rg *ReloadableProbeGuard) Miss(key string) { rg.p.Load().Miss(key) }
+func (rg *ReloadableProbeGuard) Miss(key, id string) { rg.p.Load().Miss(key, id) }
 
 // ipAllowed is the allowlist rule shared with the IPGuard: loopback, then the CIDRs.
 func ipAllowed(ip string, allow []*net.IPNet) bool {

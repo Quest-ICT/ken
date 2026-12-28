@@ -30,7 +30,7 @@ const stationIDLen = 16
 // ProbeGuard is what the waiting handler needs from its rate limiter.
 type ProbeGuard interface {
 	Admit(*http.Request) ratelimit.Verdict
-	Miss(key string)
+	Miss(key, id string)
 }
 
 // stationLookup is the one ken.db read the handler makes.
@@ -103,14 +103,14 @@ func (h *WaitingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method != http.MethodPost {
-		h.guard.Miss(v.Key)
+		h.guard.Miss(v.Key, "")
 		w.Header().Set("Allow", http.MethodPost)
 		waitingJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "use POST"})
 		return
 	}
 	stationID, ok := readWaitingBody(w, r)
 	if !ok {
-		h.guard.Miss(v.Key)
+		h.guard.Miss(v.Key, "")
 		waitingJSON(w, http.StatusBadRequest, map[string]string{
 			"error": `the body must be exactly {"station":"<16-character station id>"}`})
 		return
@@ -119,7 +119,7 @@ func (h *WaitingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if _, err := h.stations.StationByID(ctx, stationID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			h.guard.Miss(v.Key)
+			h.guard.Miss(v.Key, stationID)
 			waitingJSON(w, http.StatusOK, map[string]bool{"mail": false})
 			return
 		}

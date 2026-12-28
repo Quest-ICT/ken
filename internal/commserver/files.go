@@ -23,12 +23,26 @@ import (
 // one-time grant over MCP and then drives the actual bytes with a shell tool —
 // curl does resumable HTTP correctly, and the tokens spent are one command line.
 //
-// Two credentials are required on every request, deliberately: the bearer token
-// (which must carry `comm-file` and must OWN the endpoint the grant was minted
-// for) and the grant itself (single-use, minutes-lived, bound to one attachment
-// and one direction). A leaked URL is useless without the token; a leaked token
-// cannot touch bytes it was never granted. This is what "no HTTP path serves an
-// attachment without authentication" means in practice.
+// *** THE GRANT IN THE URL IS THE CREDENTIAL, AND THE ONLY ONE (6.2.0, Vlad 2026-12-28). ***
+//
+// Until then a request also needed the bearer token that had made the MCP call. A claude.ai
+// connector session never sees its token — the client holds it — so no such session could send
+// or receive a file, on a Ken where every session is a connector session, while the offer
+// answered as if it had worked (m600w, 2026-12-28). Vlad: "Nothing should be needed to send the
+// file to other session already registered into Ken."
+//
+// What the grant is: 40 random base-62 characters, stored only as a hash, single-use even when
+// the transfer fails, minutes-lived (comm_grant_ttl_sec), bound to one attachment and one
+// direction, and handed out only inside an authenticated tool result to a caller holding
+// `comm-file`. A DOWNLOAD grant is minted only for a member of the conversation. An UPLOAD
+// grant can store nothing but the exact bytes the offer declared.
+//
+// What that accepts: whoever obtains an UNUSED URL inside its lifetime can use it. For a
+// download, that is the one file. For an upload, it is delivering the declared bytes or spoiling
+// the offer. Revoking the credential that minted a URL kills the URL (CredentialCan).
+//
+// An Authorization header is IGNORED rather than checked: sessions whose tool descriptions
+// predate this still send one, and a second rule for them would be a second way to be refused.
 type FileHandler struct {
 	d Deps
 	// notify wakes the recipient's parked long-poll when an upload completes and
@@ -50,16 +64,6 @@ func (f *FileHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tok := bearerToken(r)
-	if tok == "" {
-		authFail(w, f.d.Metrics, "missing bearer token")
-		return
-	}
-	p, err := authenticate(r.Context(), f.d.Store, tok, ScopeCommFile)
-	if err != nil {
-		authFail(w, f.d.Metrics, "invalid token")
-		return
-	}
 	if !f.d.Comm.Limits().FilesEnabled {
 		// Live kill switch: grants may exist, bytes stop moving.
 		httpError(w, http.StatusForbidden, "file exchange is disabled")
@@ -68,28 +72,56 @@ func (f *FileHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodPut:
-		f.upload(w, r, p, grant)
+		f.upload(w, r, grant)
 	case http.MethodGet:
-		f.download(w, r, p, grant)
+		f.download(w, r, grant)
 	default:
 		httpError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
 }
 
+// redeem consumes a grant and confirms that the credential which minted it is still good. It
+// writes the refusal itself and returns nil when the request may not proceed.
+//
+// ONE ANSWER FOR EVERY BAD GRANT — unknown, expired, already used, wrong direction, or minted by
+// a credential since revoked — so a caller holding a string learns nothing about why it fails.
+// It is counted as an authentication failure because, on this path, that is what it is.
+func (f *FileHandler) redeem(w http.ResponseWriter, r *http.Request, grant, kind string) *comm.GrantInfo {
+	gi, err := f.d.Comm.ConsumeGrant(r.Context(), grant, kind)
+	if err == nil {
+		var ok bool
+		if isDevHandle(gi.EndpointToken) {
+			ok = true
+		} else if ok, err = f.d.Store.CredentialCan(r.Context(), gi.EndpointToken, ScopeCommFile); err == nil && !ok {
+			err = comm.ErrNotFound
+		}
+		if ok && err == nil {
+			return gi
+		}
+	}
+	if !errors.Is(err, comm.ErrNotFound) {
+		// Ken's own fault, and said so: a scan error once answered 404 here and nothing was
+		// logged, so a relay that could not move a byte looked like a caller with a bad link.
+		log.Printf("comm: redeem %s grant: %v", kind, err)
+		httpError(w, http.StatusInternalServerError, "internal error — ask for a new link and try again")
+		return nil
+	}
+	if f.d.Metrics != nil {
+		f.d.Metrics.AuthFailure("comm")
+	}
+	httpError(w, http.StatusNotFound,
+		"this link does not work: it was never valid, has expired, or was already used (each works once, for a few minutes). "+
+			"To send, repeat comm_file_offer with the same idempotency_key; to receive, call comm_file_grant again")
+	return nil
+}
+
 // upload streams the sender's bytes against an upload grant. The message the
 // receiver will poll is enqueued only after the streamed checksum matches the
 // offer, so partial or corrupt state is never observable.
-func (f *FileHandler) upload(w http.ResponseWriter, r *http.Request, p *principal, grant string) {
+func (f *FileHandler) upload(w http.ResponseWriter, r *http.Request, grant string) {
 	ctx := r.Context()
-	gi, err := f.d.Comm.ConsumeGrant(ctx, grant, "upload")
-	if err != nil {
-		// Unknown, expired, consumed and wrong-kind are indistinguishable (404):
-		// a probing caller learns nothing about which grants exist.
-		http.NotFound(w, r)
-		return
-	}
-	if gi.EndpointToken != p.TokenID {
-		httpError(w, http.StatusForbidden, "grant does not belong to this token")
+	gi := f.redeem(w, r, grant, "upload")
+	if gi == nil {
 		return
 	}
 	if gi.State != "offered" {
@@ -183,14 +215,9 @@ func (f *FileHandler) upload(w http.ResponseWriter, r *http.Request, p *principa
 }
 
 // download streams stored bytes against a download grant.
-func (f *FileHandler) download(w http.ResponseWriter, r *http.Request, p *principal, grant string) {
-	gi, err := f.d.Comm.ConsumeGrant(r.Context(), grant, "download")
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	if gi.EndpointToken != p.TokenID {
-		httpError(w, http.StatusForbidden, "grant does not belong to this token")
+func (f *FileHandler) download(w http.ResponseWriter, r *http.Request, grant string) {
+	gi := f.redeem(w, r, grant, "download")
+	if gi == nil {
 		return
 	}
 	if gi.State != "ready" {
@@ -210,6 +237,10 @@ func (f *FileHandler) download(w http.ResponseWriter, r *http.Request, p *princi
 	// rendered, always a download, size known up front.
 	h.Set("Content-Type", "application/octet-stream")
 	h.Set("X-Content-Type-Options", "nosniff")
+	// NEVER CACHED. A shared cache keeps no response to a request carrying Authorization unless
+	// told to; without that header nothing else says the bytes are private, and a cached copy
+	// would outlive the single use.
+	h.Set("Cache-Control", "no-store")
 	h.Set("Content-Disposition", `attachment; filename="`+sanitizeFilename(gi.Name)+`"`)
 	h.Set("Content-Length", strconv.FormatInt(gi.SizeBytes, 10))
 	_, _ = io.Copy(w, src)

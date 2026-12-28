@@ -124,7 +124,7 @@ control can be, and telling them apart is the whole point of this document.
 
 ### `comm-file` — a reserved scope that became a real second check: required by the byte-relay HTTP surface and re-checked per file tool on top of the transport's `comm` requirement
 
-- **Where:** `internal/commserver/commserver.go:955-963; internal/commserver/files.go:58`
+- **Where:** `requireFileScope` in `internal/commserver/commserver.go`; `redeem` in `internal/commserver/files.go`. Since 6.2.0 the relay takes no bearer: it checks the scope of the credential behind the one-time link (`store.CredentialCan`), docs/COMM.md §11.
 - **Verdict:** survives, on a different key
 - **Prevents:** A comm token that was minted to exchange messages also being able to move file bytes through Ken. Two independent checks, because the transport only requires `comm`.
 - **Stated reason:** "requireFileScope gates the file tools on comm-file. The transport middleware only required `comm`, so this is the second, per-tool half of the check — and it is what makes the reserved scope real rather than vocabulary." (internal/commserver/commserver.go:953-956)
