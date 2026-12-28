@@ -41,8 +41,11 @@ is what changed, this is what will bite.
 **NO DATABASE STEP.** ken.db stays at 27, comm.db at 22.
 
 ```
-sudo ken-upgrade --version 6.2.0 && sudo systemctl restart ken
+sudo ken-upgrade --version 6.2.0
 ```
+
+`ken-upgrade` restarts the service itself. A second `systemctl restart` is needed only by a release
+with a database step, after its script has run.
 
 **What changes in security terms, and it is the thing to read.** `PUT` and `GET
 /comm/files/<grant>` used to need two credentials: the one-time link and the bearer token that had
